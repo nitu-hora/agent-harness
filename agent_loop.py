@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from tools import tool, TOOLS, check_args, run_tool
 from trace import setup, new_run_id, log_step, print_trace 
 
+
 load_dotenv()
 
 client = OpenAI(
@@ -20,15 +21,13 @@ def add(a: int, b: int = 2):
     "Add two numbers."
     return a+b
 
-def call_model(messages, menus, tries = 4):
-    wait = 1
+def call_model(messages, menus = None, tries = 6):
+    wait = 2
     for attempt in range(tries):
         try:
-            return client.chat.completions.create(
-                model = "openai/gpt-oss-20b",
-                messages = messages,
-                tools = menus,
-            )
+            if menus:
+                return client.chat.completions.create(model = "openai/gpt-oss-20b", messages = messages, tools = menus)
+            return client.chat.completions.create(model = "openai/gpt-oss-20b", messages = messages)
         except (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError) as e:
             if attempt == tries - 1:
                 raise
@@ -44,7 +43,10 @@ def call_model(messages, menus, tries = 4):
                 "content": "Your tool call was rejected: " + e.message + " Fix the arguments and try again.",
             })
 
-
+def wrap_up(messages, reason):
+    messages.append({"role": "user", "content": reason + " Answer now using only what you already found. Say clearly what you could not check."})
+    reply = call_model(messages)
+    return reply.choices[0].message.content
 
 def trim_old_results(messages, keep_last=2, max_chars=200):
     tool_msgs = [m for m in messages if isinstance(m, dict) and m.get("role")=="tool"]
@@ -73,7 +75,7 @@ def agent_loop(messages, tools, max_steps = 15, tool_timeout = 10, token_budget=
             log_step(run_id, steps + 1, thought, None, None, message.content, ms, step_tokens)
             return message.content
         if used > token_budget:
-            return "Stopped: used " + str(used) + " tokens, over the budget of " + str(token_budget) + "."
+            return wrap_up(messages, "You have used your token budget (" + str(used) + " tokens).")
         names, all_args, results = [],[],[]
         for call in message.tool_calls:
             name = call.function.name
@@ -94,7 +96,7 @@ def agent_loop(messages, tools, max_steps = 15, tool_timeout = 10, token_budget=
             })
         ms = int((time.time()-start)*1000)
         log_step(run_id, steps+1, thought, ",".join(names), ",".join(all_args), ",".join(results), ms,step_tokens)
-    return "Stopped: the agent used all " + str(max_steps) + " steps without finishing"
+    return wrap_up(messages, "You have used all " + str(max_steps) + " steps.")
 
 if __name__ == "__main__":
     run_id = new_run_id()
